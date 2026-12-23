@@ -1,0 +1,196 @@
+import AVFoundation
+import CoreAudio
+import CoreMedia
+import Foundation
+import ScreenCaptureKit
+
+final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
+    struct Plan {
+        let width: Int
+        let height: Int
+        let fps: Int
+        let bitrate: Int
+        let sourceWidth: Int
+        let sourceHeight: Int
+    }
+
+    private var stream: SCStream?
+    private var encoder: H264Encoder?
+    private let videoQueue = DispatchQueue(label: "mulian.capture.video")
+    private let audioQueue = DispatchQueue(label: "mulian.capture.audio")
+    private var client: CastClient?
+    private var startedAt = Date()
+
+    static func plan(quality: CastQuality, maxWidth: Int, maxHeight: Int) async throws -> Plan {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first else {
+            throw CastError.message("没有找到可投屏的显示器")
+        }
+        let sourceW = even(Int(display.width))
+        let sourceH = even(Int(display.height))
+        var width = sourceW
+        var height = sourceH
+
+        switch quality {
+        case .bluray:
+            let fitted = fit(width: sourceW, height: sourceH, maxW: 1920, maxH: 1080)
+            width = fitted.0
+            height = fitted.1
+        case .uhd, .auto:
+            let capW = min(CastProtocol.maxWidth, maxWidth)
+            let capH = min(CastProtocol.maxHeight, maxHeight)
+            if width > capW || height > capH {
+                let fitted = fit(width: width, height: height, maxW: capW, maxH: capH)
+                width = fitted.0
+                height = fitted.1
+            }
+        }
+
+        width = min(width, even(maxWidth))
+        height = min(height, even(maxHeight))
+        if width > maxWidth || height > maxHeight {
+            let fitted = fit(width: width, height: height, maxW: maxWidth, maxH: maxHeight)
+            width = fitted.0
+            height = fitted.1
+        }
+
+        let pixels = width * height
+        let bitrate: Int
+        if pixels >= 3840 * 2160 * 8 / 10 {
+            bitrate = 45_000_000
+        } else if pixels >= 2560 * 1440 * 8 / 10 {
+            bitrate = 32_000_000
+        } else if pixels >= 1920 * 1080 * 8 / 10 {
+            bitrate = 22_000_000
+        } else {
+            bitrate = 12_000_000
+        }
+        return Plan(
+            width: width,
+            height: height,
+            fps: 30,
+            bitrate: bitrate,
+            sourceWidth: sourceW,
+            sourceHeight: sourceH
+        )
+    }
+
+    func start(plan: Plan, client: CastClient) async throws {
+        self.client = client
+        startedAt = Date()
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first else {
+            throw CastError.message("没有找到可投屏的显示器")
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        config.width = plan.width
+        config.height = plan.height
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(plan.fps))
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.showsCursor = true
+        config.queueDepth = 5
+        config.capturesAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 2
+
+        let encoder = H264Encoder(width: plan.width, height: plan.height, fps: plan.fps, bitrate: plan.bitrate)
+        try encoder.start { [weak self] output in
+            guard let self, let client = self.client else { return }
+            if let config = output.config {
+                client.sendPacket(type: CastProtocol.typeConfig, ptsMs: output.ptsMs, payload: config)
+            }
+            let type = output.keyframe ? CastProtocol.typeKey : CastProtocol.typeDelta
+            client.sendPacket(type: type, ptsMs: output.ptsMs, payload: output.annexB)
+        }
+        self.encoder = encoder
+
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
+        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+        try await stream.startCapture()
+        self.stream = stream
+    }
+
+    func stop() async {
+        if let stream {
+            try? await stream.stopCapture()
+        }
+        stream = nil
+        encoder?.stop()
+        encoder = nil
+        client = nil
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard sampleBuffer.isValid else { return }
+        switch type {
+        case .screen:
+            encoder?.encode(sampleBuffer)
+        case .audio:
+            if let pcm = Self.pcm16(from: sampleBuffer) {
+                let elapsed = UInt32(Date().timeIntervalSince(startedAt) * 1000)
+                client?.sendPacket(type: CastProtocol.typeAudio, ptsMs: elapsed, payload: pcm)
+            }
+        default:
+            break
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        // The UI observes disconnects through the send path.
+    }
+
+    private static func pcm16(from sampleBuffer: CMSampleBuffer) -> Data? {
+        guard let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              let block = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+            return nil
+        }
+        let channels = Int(asbd.mChannelsPerFrame)
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard frames > 0, channels > 0 else { return nil }
+
+        var length = 0
+        var pointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &pointer)
+        guard status == noErr, let pointer, length > 0 else { return nil }
+
+        let nonInterleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let isFloat = asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        var output = Data(count: frames * channels * 2)
+
+        output.withUnsafeMutableBytes { raw in
+            let dst = raw.bindMemory(to: Int16.self)
+            if isFloat {
+                let src = UnsafeRawPointer(pointer).bindMemory(to: Float.self, capacity: max(1, length / 4))
+                for frame in 0..<frames {
+                    for channel in 0..<channels {
+                        let index = nonInterleaved ? channel * frames + frame : frame * channels + channel
+                        let sample = index < length / 4 ? src[index] : 0
+                        let clipped = max(-1.0, min(1.0, sample))
+                        dst[frame * channels + channel] = Int16(clipped * 32767.0)
+                    }
+                }
+            } else if asbd.mBitsPerChannel == 16 {
+                let src = UnsafeRawPointer(pointer).bindMemory(to: Int16.self, capacity: max(1, length / 2))
+                for frame in 0..<frames {
+                    for channel in 0..<channels {
+                        let index = nonInterleaved ? channel * frames + frame : frame * channels + channel
+                        dst[frame * channels + channel] = index < length / 2 ? src[index] : 0
+                    }
+                }
+            }
+        }
+        return output
+    }
+
+    private static func even(_ value: Int) -> Int {
+        value - (value % 2)
+    }
+
+    private static func fit(width: Int, height: Int, maxW: Int, maxH: Int) -> (Int, Int) {
+        let scale = min(Double(maxW) / Double(width), Double(maxH) / Double(height), 1.0)
+        return (even(max(2, Int(Double(width) * scale))), even(max(2, Int(Double(height) * scale))))
+    }
+}
