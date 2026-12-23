@@ -36,7 +36,7 @@ adb install -r dist/mulian-tv.apk
 
 ## 在 Mac 上安装
 
-打开 `dist/幕连安装包.dmg`，把「幕连」拖到「应用程序」，再从启动台打开。
+打开 `mac/dist/幕连安装包.dmg`，把「幕连」拖到「应用程序」，再从启动台打开。当前安装包适用于 Apple 芯片的 Mac。
 
 需要 macOS 13 或更新版本。第一次打开时：
 
