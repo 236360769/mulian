@@ -3,11 +3,28 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var model = CastModel()
     @StateObject private var discovery = Discovery()
+    @StateObject private var updates = UpdateChecker()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("幕连")
-                .font(.system(size: 28, weight: .bold))
+            HStack(alignment: .firstTextBaseline) {
+                Text("幕连")
+                    .font(.system(size: 28, weight: .bold))
+                Spacer()
+                Text("版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                    .foregroundStyle(.secondary)
+            }
+
+            if let update = updates.available {
+                HStack {
+                    Text("发现新版本 \(update.version)")
+                    Spacer()
+                    Button("下载更新") { updates.openDownload() }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
             Text("把这台 Mac 的屏幕投到已安装「幕连」的极光盒子。两边需要在同一局域网。")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -89,8 +106,17 @@ struct ContentView: View {
         }
         .padding(24)
         .frame(width: 560)
-        .onAppear { discovery.start() }
+        .onAppear {
+            discovery.start()
+            Task { await updates.check() }
+        }
         .onDisappear { discovery.stop() }
+        .alert("发现新版本 \(updates.available?.version ?? "")", isPresented: $updates.showPrompt) {
+            Button("下载更新") { updates.openDownload() }
+            Button("稍后", role: .cancel) {}
+        } message: {
+            Text(updates.available?.notes ?? "有新版本可以下载。")
+        }
     }
 }
 

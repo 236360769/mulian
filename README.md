@@ -62,6 +62,18 @@ export ANDROID_HOME=/path/to/android-sdk
 cp android/app/build/outputs/apk/release/app-release.apk dist/mulian-tv.apk
 ```
 
+## 以后怎么更新
+
+从 1.1.0 起，Mac 和电视上的「幕连」启动时会检查 GitHub 上的新版本。发现更新后会弹出提醒，并提供「下载更新」。
+
+这一版需要先手动安装一次。装好之后，以后发布更高版本时，软件里就会提醒下载。
+
+发布新版本时：
+
+1. 提高 Mac 和电视端的版本号
+2. 更新 `updates.json` 里的版本号、说明和下载地址
+3. 重新打包，并在 GitHub 发布对应的 Release，附件使用 `mulian-mac.dmg` 和 `mulian-tv.apk`
+
 ## 使用条件
 
 - Mac 与极光盒子在同一 Wi‑Fi 或有线局域网

@@ -6,8 +6,11 @@ import android.os.Looper
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Listener {
@@ -19,6 +22,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
     private lateinit var pinView: TextView
     private lateinit var capability: TextView
     private lateinit var overlay: TextView
+    private lateinit var versionView: TextView
+    private lateinit var updateBanner: View
+    private lateinit var updateText: TextView
+    private lateinit var updateDownload: Button
+    private lateinit var updateLater: Button
+    private lateinit var installer: UpdateInstaller
+    private var pendingUpdate: AppUpdate? = null
+    private var updatePromptShown = false
 
     private lateinit var limit: DecodeLimit
     private var pin: String = newPin()
@@ -44,6 +55,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         pinView = findViewById(R.id.pin)
         capability = findViewById(R.id.capability)
         overlay = findViewById(R.id.overlay)
+        versionView = findViewById(R.id.version)
+        updateBanner = findViewById(R.id.updateBanner)
+        updateText = findViewById(R.id.updateText)
+        updateDownload = findViewById(R.id.updateDownload)
+        updateLater = findViewById(R.id.updateLater)
+        installer = UpdateInstaller(this)
+        versionView.text = "版本 ${currentVersion()}"
+        updateDownload.setOnClickListener { pendingUpdate?.let { installer.start(it.downloadUrl) } }
+        updateLater.setOnClickListener { updateBanner.visibility = View.GONE }
 
         video.holder.addCallback(this)
         limit = DecoderCaps.probe()
@@ -54,6 +74,37 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         server = CastServer({ pin }, limit, this).also { it.start() }
         beacon = DiscoveryBeacon({ NetInfo.ipv4(this) }, "极光盒子").also { it.start() }
         main.postDelayed(addressTicker, 2000)
+        checkForUpdate()
+    }
+
+    private fun currentVersion(): String {
+        return try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+        } catch (_: Exception) {
+            "0"
+        }
+    }
+
+    private fun checkForUpdate() {
+        val current = currentVersion()
+        thread(name = "mulian-update", isDaemon = true) {
+            val update = UpdateChecker.check(current) ?: return@thread
+            main.post { showUpdate(update) }
+        }
+    }
+
+    private fun showUpdate(update: AppUpdate) {
+        pendingUpdate = update
+        updateText.text = "发现新版本 ${update.version}，可以下载更新"
+        if (!casting) updateBanner.visibility = View.VISIBLE
+        if (updatePromptShown || casting) return
+        updatePromptShown = true
+        AlertDialog.Builder(this)
+            .setTitle("发现新版本 ${update.version}")
+            .setMessage(update.notes)
+            .setPositiveButton("下载更新") { _, _ -> installer.start(update.downloadUrl) }
+            .setNegativeButton("稍后", null)
+            .show()
     }
 
     private val addressTicker = object : Runnable {
@@ -169,6 +220,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
             overlay.visibility = View.GONE
             status.text = reason
             refreshAddress()
+            if (pendingUpdate != null) updateBanner.visibility = View.VISIBLE
         }
     }
 
@@ -194,6 +246,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         server?.stop()
         decoder?.release()
         audio.stop()
+        installer.stop()
         super.onDestroy()
     }
 
