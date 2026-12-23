@@ -17,7 +17,13 @@ final class UpdateChecker: ObservableObject {
     }()
 
     func check() async {
-        let remote = await fetchRelease() ?? await fetchManifest()
+        let release = await fetchRelease()
+        let remote: AppUpdate?
+        if let release {
+            remote = release
+        } else {
+            remote = await fetchManifest()
+        }
         guard let remote, isNewer(remote.version, currentVersion) else { return }
         available = remote
         showPrompt = true
