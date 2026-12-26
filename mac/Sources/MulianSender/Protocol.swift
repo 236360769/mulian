@@ -6,12 +6,15 @@ enum CastProtocol {
     static let udpPort: UInt16 = 18766
     static let maxWidth = 3840
     static let maxHeight = 2160
+    /// Protocol version 2 adds box -> Mac keyframe requests and reconnect tokens.
+    static let version = 2
 
     static let typeConfig: UInt8 = 1
     static let typeKey: UInt8 = 2
     static let typeDelta: UInt8 = 3
     static let typeAudio: UInt8 = 4
     static let typeHeartbeat: UInt8 = 5
+    static let typeRequestKey: UInt8 = 6
 
     static func packet(type: UInt8, ptsMs: UInt32, payload: Data) -> Data {
         var data = Data(capacity: 12 + payload.count)
@@ -32,6 +35,7 @@ enum CastQuality: String, CaseIterable, Identifiable {
     case auto = "自动"
     case uhd = "超高清 4K"
     case bluray = "蓝光 1080p"
+    case smooth = "流畅 720p"
 
     var id: String { rawValue }
 
@@ -43,6 +47,8 @@ enum CastQuality: String, CaseIterable, Identifiable {
             return "目标 3840×2160；屏幕不足 4K 时按原始像素发送"
         case .bluray:
             return "1920×1080，高码率，接近蓝光观感"
+        case .smooth:
+            return "1280×720，约 8 Mbps，适合较慢的网络"
         }
     }
 }

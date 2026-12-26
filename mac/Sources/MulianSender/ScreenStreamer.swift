@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudio
 import CoreMedia
+import CoreVideo
 import Foundation
 import ScreenCaptureKit
 
@@ -36,6 +37,10 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
             let fitted = fit(width: sourceW, height: sourceH, maxW: 1920, maxH: 1080)
             width = fitted.0
             height = fitted.1
+        case .smooth:
+            let fitted = fit(width: sourceW, height: sourceH, maxW: 1280, maxH: 720)
+            width = fitted.0
+            height = fitted.1
         case .uhd, .auto:
             let capW = min(CastProtocol.maxWidth, maxWidth)
             let capH = min(CastProtocol.maxHeight, maxHeight)
@@ -62,8 +67,10 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
             bitrate = 32_000_000
         } else if pixels >= 1920 * 1080 * 8 / 10 {
             bitrate = 22_000_000
+        } else if pixels >= 1280 * 720 * 8 / 10 {
+            bitrate = 8_000_000
         } else {
-            bitrate = 12_000_000
+            bitrate = 6_000_000
         }
         return Plan(
             width: width,
@@ -87,14 +94,18 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         config.width = plan.width
         config.height = plan.height
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(plan.fps))
-        config.pixelFormat = kCVPixelFormatType_32BGRA
+        // 420v matches the encoder's native input and avoids a BGRA -> YUV
+        // conversion inside VideoToolbox.
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.showsCursor = true
-        config.queueDepth = 5
+        config.queueDepth = 3
         config.capturesAudio = true
         config.sampleRate = 48_000
         config.channelCount = 2
 
         let encoder = H264Encoder(width: plan.width, height: plan.height, fps: plan.fps, bitrate: plan.bitrate)
+        client.onKeyframeRequest = { [weak encoder] in encoder?.forceKeyframe() }
+        client.onCongestion = { [weak encoder] in encoder?.noteCongestion() }
         try encoder.start { [weak self] output in
             guard let self, let client = self.client else { return }
             if let config = output.config {
@@ -119,6 +130,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         stream = nil
         encoder?.stop()
         encoder = nil
+        client?.onKeyframeRequest = nil
+        client?.onCongestion = nil
         client = nil
     }
 

@@ -79,19 +79,19 @@ struct ContentView: View {
             }
 
             HStack {
-                Button(model.casting ? "停止投屏" : "开始投屏") {
+                Button((model.casting || model.reconnecting) ? "停止投屏" : "开始投屏") {
                     Task { await model.toggle() }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.busy)
 
-                if model.busy {
+                if model.busy || model.reconnecting {
                     ProgressView()
                         .controlSize(.small)
                 }
                 Spacer()
                 Text(model.status)
-                    .foregroundStyle(model.casting ? .green : .secondary)
+                    .foregroundStyle(model.casting || model.reconnecting ? .green : .secondary)
             }
 
             if let error = model.error {
@@ -130,12 +130,25 @@ final class CastModel: ObservableObject {
     @Published var error: String?
     @Published var casting = false
     @Published var busy = false
+    @Published var reconnecting = false
 
     private let client = CastClient()
     private let streamer = ScreenStreamer()
+    private var token: String?
+    private var userStopped = true
+    private var reconnectTask: Task<Void, Never>?
+    private var sessionGeneration = 0
+
+    init() {
+        client.onDisconnect = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.connectionLost()
+            }
+        }
+    }
 
     func toggle() async {
-        if casting {
+        if casting || reconnecting {
             await stop()
         } else {
             await start()
@@ -155,54 +168,139 @@ final class CastModel: ObservableObject {
             error = "请输入电视上显示的 4 位配对码"
             return
         }
-        let portValue = UInt16(port) ?? CastProtocol.tcpPort
+        userStopped = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnecting = false
+        sessionGeneration += 1
+        let generation = sessionGeneration
         do {
-            status = "正在连接 \(trimmedHost)…"
-            try await client.connect(host: trimmedHost, port: portValue)
-            try await client.sendLine(CastProtocol.magic)
-            let hello = try await client.readLine()
-            guard let helloData = hello.data(using: .utf8),
-                  let helloJSON = try JSONSerialization.jsonObject(with: helloData) as? [String: Any],
-                  helloJSON["ok"] as? Bool == true else {
-                throw CastError.message("电视没有接受连接")
-            }
-            let maxWidth = helloJSON["maxWidth"] as? Int ?? 1920
-            let maxHeight = helloJSON["maxHeight"] as? Int ?? 1080
-            let plan = try await ScreenStreamer.plan(quality: quality, maxWidth: maxWidth, maxHeight: maxHeight)
-            let request: [String: Any] = [
-                "pin": pin,
-                "width": plan.width,
-                "height": plan.height,
-                "fps": plan.fps,
-                "videoCodec": "video/avc",
-                "audio": true,
-                "sampleRate": 48000,
-                "channels": 2,
-            ]
-            let requestData = try JSONSerialization.data(withJSONObject: request)
-            try await client.sendLine(String(decoding: requestData, as: UTF8.self))
-            let reply = try await client.readLine()
-            guard let replyData = reply.data(using: .utf8),
-                  let replyJSON = try JSONSerialization.jsonObject(with: replyData) as? [String: Any] else {
-                throw CastError.message("电视响应无法识别")
-            }
-            if replyJSON["ok"] as? Bool != true {
-                throw CastError.message(replyJSON["error"] as? String ?? "电视拒绝了投屏")
-            }
-            try await streamer.start(plan: plan, client: client)
+            let plan = try await connectAndStart(
+                host: trimmedHost,
+                port: UInt16(port) ?? CastProtocol.tcpPort,
+                isReconnect: false
+            )
+            guard generation == sessionGeneration else { return }
             casting = true
             status = "正在投屏 \(plan.width)×\(plan.height) · \(plan.bitrate / 1_000_000) Mbps"
         } catch {
-            client.close()
             await streamer.stop()
+            client.close()
             casting = false
             status = "未连接"
             self.error = error.localizedDescription
         }
     }
 
+    private func connectAndStart(host: String, port: UInt16, isReconnect: Bool) async throws -> ScreenStreamer.Plan {
+        status = isReconnect ? "正在重新连接 \(host)…" : "正在连接 \(host)…"
+        try await client.connect(host: host, port: port)
+        try await client.sendLine(CastProtocol.magic)
+        let hello = try await client.readLine()
+        guard let helloData = hello.data(using: .utf8),
+              let helloJSON = try JSONSerialization.jsonObject(with: helloData) as? [String: Any],
+              helloJSON["ok"] as? Bool == true else {
+            throw CastError.message("电视没有接受连接")
+        }
+        let maxWidth = helloJSON["maxWidth"] as? Int ?? 1920
+        let maxHeight = helloJSON["maxHeight"] as? Int ?? 1080
+        let plan = try await ScreenStreamer.plan(quality: quality, maxWidth: maxWidth, maxHeight: maxHeight)
+        var request: [String: Any] = [
+            "pin": pin,
+            "width": plan.width,
+            "height": plan.height,
+            "fps": plan.fps,
+            "videoCodec": "video/avc",
+            "audio": true,
+            "sampleRate": 48000,
+            "channels": 2,
+            "v": CastProtocol.version,
+        ]
+        if let token {
+            request["token"] = token
+        }
+        let requestData = try JSONSerialization.data(withJSONObject: request)
+        try await client.sendLine(String(decoding: requestData, as: UTF8.self))
+        let reply = try await client.readLine()
+        guard let replyData = reply.data(using: .utf8),
+              let replyJSON = try JSONSerialization.jsonObject(with: replyData) as? [String: Any] else {
+            throw CastError.message("电视响应无法识别")
+        }
+        if replyJSON["ok"] as? Bool != true {
+            let message = replyJSON["error"] as? String ?? "电视拒绝了投屏"
+            if isReconnect && message == "配对码不正确" {
+                token = nil
+                throw CastError.message("电视已重置，请重新输入电视上的配对码")
+            }
+            throw CastError.message(message)
+        }
+        if let newToken = replyJSON["token"] as? String {
+            token = newToken
+        }
+        client.startControl()
+        try await streamer.start(plan: plan, client: client)
+        return plan
+    }
+
+    private func connectionLost() async {
+        guard !userStopped, !reconnecting, casting || reconnecting else { return }
+        reconnecting = true
+        let generation = sessionGeneration
+        status = "连接已断开，正在重连…"
+        await streamer.stop()
+        client.close()
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            await self?.reconnectLoop(generation: generation)
+        }
+    }
+
+    private func reconnectLoop(generation: Int) async {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let portValue = UInt16(port) ?? CastProtocol.tcpPort
+        var delay: UInt64 = 400_000_000
+        for attempt in 0..<25 {
+            if Task.isCancelled || userStopped || generation != sessionGeneration { break }
+            try? await Task.sleep(nanoseconds: delay)
+            if Task.isCancelled || userStopped || generation != sessionGeneration { break }
+            do {
+                let plan = try await connectAndStart(host: trimmedHost, port: portValue, isReconnect: true)
+                guard generation == sessionGeneration else { return }
+                reconnecting = false
+                casting = true
+                error = nil
+                status = "已重新连接 \(plan.width)×\(plan.height) · \(plan.bitrate / 1_000_000) Mbps"
+                return
+            } catch {
+                await streamer.stop()
+                client.close()
+                let message = error.localizedDescription
+                if message.contains("配对码") || message.contains("协议不匹配") || message.contains("最高支持") {
+                    reconnecting = false
+                    casting = false
+                    status = "未连接"
+                    self.error = message
+                    return
+                }
+                status = "连接已断开，正在重连…（第 \(attempt + 1) 次）"
+                delay = min(delay * 2, 2_000_000_000)
+            }
+        }
+        if generation == sessionGeneration && !userStopped {
+            reconnecting = false
+            casting = false
+            status = "未连接"
+            error = "无法重新连接到电视，请确认电视上的幕连仍在运行"
+        }
+    }
+
     private func stop() async {
         busy = true
+        userStopped = true
+        sessionGeneration += 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnecting = false
         await streamer.stop()
         client.close()
         casting = false
