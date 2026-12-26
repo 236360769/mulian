@@ -18,6 +18,7 @@ final class H264Encoder {
     private let targetBitrate: Int
     private let minBitrate: Int
     private let stateLock = NSLock()
+    private let controlQueue = DispatchQueue(label: "mulian.sender.encoder.control")
     private var currentBitrate: Int
     private var forceKeyframeNext = false
     private var lastCongestionAt: TimeInterval = 0
@@ -102,19 +103,31 @@ final class H264Encoder {
 
     /// Called when the network link dropped frames. Lower the bitrate for a
     /// while so keyframes and deltas fit through, then climb back slowly.
+    ///
+    /// This can be invoked from VideoToolbox's output callback, so it must not
+    /// touch the compression session synchronously: VTSessionSetProperty from
+    /// inside the callback can block the encoder forever.
     func noteCongestion() {
         stateLock.lock()
-        defer { stateLock.unlock() }
-        guard !stopped, let session else { return }
+        guard !stopped, session != nil else {
+            stateLock.unlock()
+            return
+        }
         let now = Date().timeIntervalSince1970
-        if now - lastCongestionAt < 0.5 { return }
+        if now - lastCongestionAt < 0.5 {
+            stateLock.unlock()
+            return
+        }
         lastCongestionAt = now
         let next = max(minBitrate, currentBitrate * 3 / 4)
         if next < currentBitrate {
             currentBitrate = next
-            applyBitrate(session: session, bitrate: next)
         }
         scheduleRecoveryLocked()
+        stateLock.unlock()
+        controlQueue.async { [weak self] in
+            self?.pushBitrate()
+        }
     }
 
     func encode(_ sample: CMSampleBuffer) {
@@ -152,6 +165,8 @@ final class H264Encoder {
         let active = session
         session = nil
         stateLock.unlock()
+        // Wait for any pending bitrate update before invalidating the session.
+        controlQueue.sync {}
         if let active {
             VTCompressionSessionCompleteFrames(active, untilPresentationTimeStamp: .invalid)
             VTCompressionSessionInvalidate(active)
@@ -165,28 +180,45 @@ final class H264Encoder {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits)
     }
 
+    private func pushBitrate() {
+        stateLock.lock()
+        guard !stopped, let session else {
+            stateLock.unlock()
+            return
+        }
+        let bitrate = currentBitrate
+        stateLock.unlock()
+        applyBitrate(session: session, bitrate: bitrate)
+    }
+
     private func scheduleRecoveryLocked() {
         recoveryWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.recoverBitrate()
         }
         recoveryWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
+        controlQueue.asyncAfter(deadline: .now() + 8.0, execute: work)
     }
 
     private func recoverBitrate() {
         stateLock.lock()
-        defer { stateLock.unlock() }
-        guard !stopped, let session else { return }
-        if Date().timeIntervalSince1970 - lastCongestionAt < 7.0 { return }
+        guard !stopped, session != nil else {
+            stateLock.unlock()
+            return
+        }
+        if Date().timeIntervalSince1970 - lastCongestionAt < 7.0 {
+            stateLock.unlock()
+            return
+        }
         let next = min(targetBitrate, currentBitrate * 5 / 4)
         if next != currentBitrate {
             currentBitrate = next
-            applyBitrate(session: session, bitrate: next)
         }
         if currentBitrate < targetBitrate {
             scheduleRecoveryLocked()
         }
+        stateLock.unlock()
+        pushBitrate()
     }
 
     private func handleEncoded(_ sample: CMSampleBuffer) {

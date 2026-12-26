@@ -44,9 +44,11 @@ final class CastClient {
     private var awaitingKeyframe = false
     private var lastKeyRequestAt: TimeInterval = 0
 
-    // At most three encoded frames may wait behind the frame being written.
-    // Anything older than that is already ~100 ms behind live.
-    private let maxQueuedVideoFrames = 3
+    // Frames waiting behind the one currently being written. A large keyframe
+    // can take a couple of frame intervals to drain, so allow a small burst;
+    // sustained backlog beyond this (~250 ms at 30 fps) triggers a keyframe
+    // jump and a temporary bitrate reduction.
+    private let maxQueuedVideoFrames = 8
     // Audio is tiny; keep roughly 250 ms at most.
     private let maxQueuedAudioBytes = 48_000
 
