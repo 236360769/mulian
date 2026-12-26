@@ -53,6 +53,25 @@ enum CastQuality: String, CaseIterable, Identifiable {
     }
 }
 
+enum AudioOutputMode: String, CaseIterable, Identifiable {
+    case both = "电脑和电视"
+    case tvOnly = "仅电视"
+    case macOnly = "仅电脑"
+
+    var id: String { rawValue }
+
+    var detail: String {
+        switch self {
+        case .both:
+            return "Mac 和电视同时出声"
+        case .tvOnly:
+            return "投屏时把 Mac 静音，声音只从电视出"
+        case .macOnly:
+            return "电视不出声，声音只从 Mac 出"
+        }
+    }
+}
+
 struct BoxDevice: Identifiable, Hashable {
     var id: String { "\(ip):\(port)" }
     let ip: String

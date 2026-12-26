@@ -21,6 +21,9 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     private let audioQueue = DispatchQueue(label: "mulian.capture.audio")
     private var client: CastClient?
     private var startedAt = Date()
+    private let systemAudio = SystemAudioController()
+    private let audioModeLock = NSLock()
+    private var audioMode: AudioOutputMode = .both
 
     static func plan(quality: CastQuality, maxWidth: Int, maxHeight: Int) async throws -> Plan {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -121,6 +124,18 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         try await stream.startCapture()
         self.stream = stream
+        applySystemAudio()
+    }
+
+    func setAudioMode(_ mode: AudioOutputMode) {
+        audioModeLock.lock()
+        audioMode = mode
+        audioModeLock.unlock()
+        applySystemAudio()
+    }
+
+    func restoreSystemAudio() {
+        systemAudio.restore()
     }
 
     func stop() async {
@@ -128,11 +143,27 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
             try? await stream.stopCapture()
         }
         stream = nil
+        systemAudio.restore()
         encoder?.stop()
         encoder = nil
         client?.onKeyframeRequest = nil
         client?.onCongestion = nil
         client = nil
+    }
+
+    private func currentAudioMode() -> AudioOutputMode {
+        audioModeLock.lock()
+        let mode = audioMode
+        audioModeLock.unlock()
+        return mode
+    }
+
+    private func applySystemAudio() {
+        if stream != nil && currentAudioMode() == .tvOnly {
+            systemAudio.mute()
+        } else {
+            systemAudio.restore()
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -141,6 +172,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .screen:
             encoder?.encode(sampleBuffer)
         case .audio:
+            guard currentAudioMode() != .macOnly else { return }
             if let pcm = Self.pcm16(from: sampleBuffer) {
                 let elapsed = UInt32(Date().timeIntervalSince(startedAt) * 1000)
                 client?.sendPacket(type: CastProtocol.typeAudio, ptsMs: elapsed, payload: pcm)

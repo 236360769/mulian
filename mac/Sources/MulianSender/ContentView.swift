@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -78,6 +79,21 @@ struct ContentView: View {
                 .padding(6)
             }
 
+            GroupBox("声音") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("声音输出", selection: $model.audioMode) {
+                        ForEach(AudioOutputMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(model.audioMode.detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(6)
+            }
+
             HStack {
                 Button((model.casting || model.reconnecting) ? "停止投屏" : "开始投屏") {
                     Task { await model.toggle() }
@@ -126,6 +142,12 @@ final class CastModel: ObservableObject {
     @Published var port = "18765"
     @Published var pin = ""
     @Published var quality: CastQuality = .auto
+    @Published var audioMode: AudioOutputMode {
+        didSet {
+            UserDefaults.standard.set(audioMode.rawValue, forKey: "audioMode")
+            streamer.setAudioMode(audioMode)
+        }
+    }
     @Published var status = "未连接"
     @Published var error: String?
     @Published var casting = false
@@ -140,10 +162,21 @@ final class CastModel: ObservableObject {
     private var sessionGeneration = 0
 
     init() {
+        let savedMode = UserDefaults.standard.string(forKey: "audioMode")
+            .flatMap { AudioOutputMode(rawValue: $0) } ?? .both
+        self.audioMode = savedMode
         client.onDisconnect = { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.connectionLost()
             }
+        }
+        streamer.setAudioMode(savedMode)
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.streamer.restoreSystemAudio()
         }
     }
 
