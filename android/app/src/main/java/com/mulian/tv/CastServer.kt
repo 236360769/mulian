@@ -1,5 +1,6 @@
 package com.mulian.tv
 
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -8,6 +9,7 @@ import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -18,9 +20,9 @@ class CastServer(
 ) {
     interface Listener {
         fun onWaiting()
-        fun onCasting(width: Int, height: Int, fps: Int)
+        fun onCasting(width: Int, height: Int, fps: Int, lowLatency: Boolean)
         fun onVideoConfig(width: Int, height: Int, sps: ByteArray, pps: ByteArray)
-        fun onVideoFrame(data: ByteArray, ptsUs: Long)
+        fun onVideoFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean)
         fun onAudioStart(sampleRate: Int, channels: Int)
         fun onAudio(pcm: ByteArray)
         fun onStopped(reason: String)
@@ -30,6 +32,16 @@ class CastServer(
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var client: Socket? = null
+
+    private val writeLock = Any()
+    @Volatile
+    private var output: BufferedOutputStream? = null
+    @Volatile
+    private var protocolVersion = 1
+    @Volatile
+    private var sessionToken: String? = null
+    @Volatile
+    private var tokenExpiresAt = 0L
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -43,7 +55,7 @@ class CastServer(
                 while (running.get()) {
                     val socket = server.accept()
                     socket.tcpNoDelay = true
-                    socket.receiveBufferSize = 2 * 1024 * 1024
+                    socket.receiveBufferSize = 512 * 1024
                     replaceClient(socket)
                     thread(name = "mulian-client", isDaemon = true) {
                         handle(socket)
@@ -72,6 +84,19 @@ class CastServer(
         serverSocket = null
     }
 
+    /** Ask the Mac sender for an immediate keyframe. Ignored for old clients. */
+    fun requestKeyframe() {
+        if (protocolVersion < Protocol.VERSION_LOW_LATENCY) return
+        val out = output ?: return
+        synchronized(writeLock) {
+            try {
+                out.write(Protocol.keyRequestPacket())
+                out.flush()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     @Synchronized
     private fun replaceClient(socket: Socket) {
         try {
@@ -84,14 +109,18 @@ class CastServer(
     private fun handle(socket: Socket) {
         try {
             val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 256 * 1024))
-            val output = BufferedOutputStream(socket.getOutputStream())
+            val out = BufferedOutputStream(socket.getOutputStream())
+            synchronized(writeLock) {
+                output = out
+                protocolVersion = 1
+            }
             val hello = readLine(input)
             if (hello != Protocol.MAGIC) {
-                writeJson(output, JSONObject().put("ok", false).put("error", "协议不匹配"))
+                writeJson(out, JSONObject().put("ok", false).put("error", "协议不匹配"))
                 return
             }
             writeJson(
-                output,
+                out,
                 JSONObject()
                     .put("ok", true)
                     .put("pinRequired", true)
@@ -100,22 +129,33 @@ class CastServer(
                     .put("supports4k", limit.supports4k),
             )
             val request = JSONObject(readLine(input))
+            val version = request.optInt("v", 1)
+            protocolVersion = version
+            val lowLatency = version >= Protocol.VERSION_LOW_LATENCY
             val pin = request.optString("pin")
-            if (pin != pinProvider()) {
-                writeJson(output, JSONObject().put("ok", false).put("error", "配对码不正确"))
+            val token = request.optString("token")
+            val now = SystemClock.elapsedRealtime()
+            val pinOk = pin == pinProvider()
+            val tokenOk = token.isNotEmpty() && token == sessionToken && now < tokenExpiresAt
+            if (!pinOk && !tokenOk) {
+                writeJson(out, JSONObject().put("ok", false).put("error", "配对码不正确"))
                 listener.onStopped("配对码不正确")
                 return
             }
+            if (pinOk || sessionToken.isNullOrEmpty() || now >= tokenExpiresAt) {
+                sessionToken = UUID.randomUUID().toString()
+            }
+            tokenExpiresAt = now + TOKEN_GRACE_MS
             val width = request.optInt("width")
             val height = request.optInt("height")
             val fps = request.optInt("fps", 30)
             if (width < 16 || height < 16 || width > Protocol.MAX_WIDTH || height > Protocol.MAX_HEIGHT) {
-                writeJson(output, JSONObject().put("ok", false).put("error", "分辨率超出范围"))
+                writeJson(out, JSONObject().put("ok", false).put("error", "分辨率超出范围"))
                 return
             }
             if (width > limit.maxWidth || height > limit.maxHeight) {
                 writeJson(
-                    output,
+                    out,
                     JSONObject()
                         .put("ok", false)
                         .put("error", "这台盒子最高支持 ${limit.maxWidth}×${limit.maxHeight}"),
@@ -125,8 +165,10 @@ class CastServer(
             val audio = request.optBoolean("audio", false)
             val sampleRate = request.optInt("sampleRate", 48000)
             val channels = request.optInt("channels", 2)
-            writeJson(output, JSONObject().put("ok", true))
-            listener.onCasting(width, height, fps)
+            val reply = JSONObject().put("ok", true)
+            if (lowLatency) reply.put("token", sessionToken)
+            writeJson(out, reply)
+            listener.onCasting(width, height, fps, lowLatency)
             if (audio) listener.onAudioStart(sampleRate, channels)
 
             var configured = false
@@ -151,7 +193,7 @@ class CastServer(
                     }
                     Protocol.TYPE_KEY, Protocol.TYPE_DELTA -> {
                         if (configured) {
-                            listener.onVideoFrame(payload, ptsMs.toLong() * 1000L)
+                            listener.onVideoFrame(payload, ptsMs.toLong() * 1000L, type == Protocol.TYPE_KEY)
                         }
                     }
                     Protocol.TYPE_AUDIO -> listener.onAudio(payload)
@@ -165,6 +207,15 @@ class CastServer(
                 listener.onStopped("连接已断开")
             }
         } finally {
+            if (client === socket) {
+                synchronized(writeLock) {
+                    output = null
+                    protocolVersion = 1
+                }
+                // Keep the session token valid for a short grace period so the
+                // Mac app can reconnect automatically after a Wi-Fi change.
+                tokenExpiresAt = SystemClock.elapsedRealtime() + TOKEN_GRACE_MS
+            }
             try {
                 socket.close()
             } catch (_: Exception) {
@@ -185,11 +236,14 @@ class CastServer(
     }
 
     private fun writeJson(output: BufferedOutputStream, json: JSONObject) {
-        output.write((json.toString() + "\n").toByteArray(Charsets.UTF_8))
-        output.flush()
+        synchronized(writeLock) {
+            output.write((json.toString() + "\n").toByteArray(Charsets.UTF_8))
+            output.flush()
+        }
     }
 
     companion object {
         private const val TAG = "MulianServer"
+        private const val TOKEN_GRACE_MS = 120_000L
     }
 }

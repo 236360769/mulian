@@ -35,12 +35,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
     private var pin: String = newPin()
     private var server: CastServer? = null
     private var beacon: DiscoveryBeacon? = null
-    private var decoder: VideoDecoder? = null
+    private var pipeline: VideoPipeline? = null
     private val audio = AudioPlayer()
-    private var surfaceReady = false
-    private var pendingConfig: Triple<Int, Int, Pair<ByteArray, ByteArray>>? = null
     private var casting = false
-    private val decodeLock = Any()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,6 +68,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         pinView.text = "配对码 $pin"
         refreshAddress()
 
+        pipeline = VideoPipeline(
+            requestKeyframe = { server?.requestKeyframe() },
+            onVideoSize = { width, height -> main.post { video.setVideoSize(width, height) } },
+        ).also { it.start() }
         server = CastServer({ pin }, limit, this).also { it.start() }
         beacon = DiscoveryBeacon({ NetInfo.ipv4(this) }, "极光盒子").also { it.start() }
         main.postDelayed(addressTicker, 2000)
@@ -142,22 +143,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        synchronized(decodeLock) {
-            surfaceReady = true
-            pendingConfig?.let { (w, h, pair) ->
-                startDecoder(w, h, pair.first, pair.second)
-            }
-        }
+        pipeline?.setSurface(holder.surface)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        synchronized(decodeLock) {
-            surfaceReady = false
-            decoder?.release()
-            decoder = null
-        }
+        pipeline?.setSurface(null)
     }
 
     override fun onWaiting() {
@@ -169,8 +161,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         }
     }
 
-    override fun onCasting(width: Int, height: Int, fps: Int) {
+    override fun onCasting(width: Int, height: Int, fps: Int, lowLatency: Boolean) {
+        pipeline?.setLowLatency(lowLatency)
         main.post {
+            main.removeCallbacks(pinRotator)
             casting = true
             video.setVideoSize(width, height)
             panel.visibility = View.GONE
@@ -181,20 +175,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
     }
 
     override fun onVideoConfig(width: Int, height: Int, sps: ByteArray, pps: ByteArray) {
-        main.post { video.setVideoSize(width, height) }
-        synchronized(decodeLock) {
-            if (surfaceReady) {
-                startDecoder(width, height, sps, pps)
-            } else {
-                pendingConfig = Triple(width, height, sps to pps)
-            }
-        }
+        pipeline?.submitConfig(width, height, sps, pps)
     }
 
-    override fun onVideoFrame(data: ByteArray, ptsUs: Long) {
-        synchronized(decodeLock) {
-            decoder?.decode(data, ptsUs)
-        }
+    override fun onVideoFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean) {
+        pipeline?.submitFrame(data, ptsUs, keyframe)
     }
 
     override fun onAudioStart(sampleRate: Int, channels: Int) {
@@ -206,21 +191,25 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
     }
 
     override fun onStopped(reason: String) {
+        pipeline?.reset()
+        audio.stop()
         main.post {
             casting = false
-            synchronized(decodeLock) {
-                decoder?.release()
-                decoder = null
-            }
-            audio.stop()
-            pendingConfig = null
-            pin = newPin()
-            pinView.text = "配对码 $pin"
             panel.visibility = View.VISIBLE
             overlay.visibility = View.GONE
             status.text = reason
             refreshAddress()
             if (pendingUpdate != null) updateBanner.visibility = View.VISIBLE
+            // Keep the pairing code briefly so the Mac app can reconnect on its own.
+            main.removeCallbacks(pinRotator)
+            main.postDelayed(pinRotator, PIN_GRACE_MS)
+        }
+    }
+
+    private val pinRotator = Runnable {
+        if (!casting) {
+            pin = newPin()
+            pinView.text = "配对码 $pin"
         }
     }
 
@@ -231,26 +220,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         }
     }
 
-    private fun startDecoder(width: Int, height: Int, sps: ByteArray, pps: ByteArray) {
-        val surface = video.holder.surface ?: return
-        decoder?.release()
-        decoder = VideoDecoder(surface).also {
-            it.configure(width, height, sps, pps)
-        }
-        pendingConfig = null
-    }
-
     override fun onDestroy() {
         main.removeCallbacks(addressTicker)
+        main.removeCallbacks(pinRotator)
         beacon?.stop()
         server?.stop()
-        decoder?.release()
+        pipeline?.stop()
         audio.stop()
         installer.stop()
         super.onDestroy()
     }
 
     companion object {
+        private const val PIN_GRACE_MS = 120_000L
         private fun newPin(): String = Random.nextInt(0, 10000).toString().padStart(4, '0')
     }
 }
