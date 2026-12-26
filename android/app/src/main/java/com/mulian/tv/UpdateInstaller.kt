@@ -39,7 +39,7 @@ class UpdateInstaller(private val context: Context) {
         target.parentFile?.mkdirs()
         if (target.exists()) target.delete()
         val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle("幕连更新")
+            .setTitle("幕连投屏更新")
             .setDescription("正在下载新版本")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, target.name)

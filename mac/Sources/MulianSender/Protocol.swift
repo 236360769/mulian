@@ -6,8 +6,9 @@ enum CastProtocol {
     static let udpPort: UInt16 = 18766
     static let maxWidth = 3840
     static let maxHeight = 2160
-    /// Protocol version 2 adds box -> Mac keyframe requests and reconnect tokens.
-    static let version = 2
+    /// v2: box -> Mac keyframe requests and reconnect tokens.
+    /// v3: live quality switches (TYPE_STREAM_INFO before a new config).
+    static let version = 3
 
     static let typeConfig: UInt8 = 1
     static let typeKey: UInt8 = 2
@@ -15,6 +16,7 @@ enum CastProtocol {
     static let typeAudio: UInt8 = 4
     static let typeHeartbeat: UInt8 = 5
     static let typeRequestKey: UInt8 = 6
+    static let typeStreamInfo: UInt8 = 7
 
     static func packet(type: UInt8, ptsMs: UInt32, payload: Data) -> Data {
         var data = Data(capacity: 12 + payload.count)

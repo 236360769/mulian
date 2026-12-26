@@ -88,6 +88,30 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     func start(plan: Plan, client: CastClient) async throws {
         self.client = client
         startedAt = Date()
+        try await beginStream(plan: plan)
+    }
+
+    /// Switch resolution/bitrate without dropping the connection. The box gets
+    /// a STREAM_INFO packet followed by a fresh SPS/PPS config, so it rebuilds
+    /// its decoder with the new dimensions.
+    func switchPlan(_ plan: Plan) async throws {
+        guard client != nil else { return }
+        if let stream {
+            try? await stream.stopCapture()
+        }
+        stream = nil
+        encoder?.stop()
+        encoder = nil
+        var info = Data(capacity: 12)
+        for value in [UInt32(plan.width), UInt32(plan.height), UInt32(plan.fps)] {
+            var big = value.bigEndian
+            withUnsafeBytes(of: &big) { info.append(contentsOf: $0) }
+        }
+        client?.sendPacket(type: CastProtocol.typeStreamInfo, ptsMs: 0, payload: info)
+        try await beginStream(plan: plan)
+    }
+
+    private func beginStream(plan: Plan) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else {
             throw CastError.message("没有找到可投屏的显示器")
@@ -106,6 +130,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         config.sampleRate = 48_000
         config.channelCount = 2
 
+        guard let client else { throw CastError.message("尚未连接") }
         let encoder = H264Encoder(width: plan.width, height: plan.height, fps: plan.fps, bitrate: plan.bitrate)
         client.onKeyframeRequest = { [weak encoder] in encoder?.forceKeyframe() }
         client.onCongestion = { [weak encoder] in encoder?.noteCongestion() }

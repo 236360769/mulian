@@ -14,6 +14,7 @@ object Protocol {
     const val TYPE_AUDIO: Int = 4
     const val TYPE_HEARTBEAT: Int = 5
     const val TYPE_REQUEST_KEY: Int = 6
+    const val TYPE_STREAM_INFO: Int = 7
 
     const val HEADER_SIZE = 12
     const val MAX_PAYLOAD = 8 * 1024 * 1024

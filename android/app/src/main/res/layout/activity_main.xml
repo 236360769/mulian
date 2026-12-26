@@ -24,7 +24,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="幕连"
+            android:text="幕连投屏"
             android:textColor="@color/text"
             android:textSize="42sp"
             android:textStyle="bold" />
@@ -125,7 +125,7 @@
             android:layout_marginTop="22dp"
             android:gravity="center"
             android:lineSpacingExtra="4dp"
-            android:text="Mac 与盒子连接同一网络。打开「幕连」发送端，选择这台电视，输入配对码。\n支持蓝光 1920×1080 与超高清最高 3840×2160。"
+            android:text="Mac 与盒子连接同一网络。打开「幕连投屏」发送端，选择这台电视，输入配对码。\n支持蓝光 1920×1080 与超高清最高 3840×2160。"
             android:textColor="@color/muted"
             android:textSize="16sp" />
     </LinearLayout>

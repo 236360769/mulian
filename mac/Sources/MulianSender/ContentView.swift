@@ -9,7 +9,7 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
-                Text("幕连")
+                Text("幕连投屏")
                     .font(.system(size: 28, weight: .bold))
                 Spacer()
                 Text("版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
@@ -26,7 +26,7 @@ struct ContentView: View {
                 .background(Color.accentColor.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
-            Text("把这台 Mac 的屏幕投到已安装「幕连」的极光盒子。两边需要在同一局域网。")
+            Text("把这台 Mac 的屏幕投到已安装「幕连投屏」的极光盒子。两边需要在同一局域网。")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -69,6 +69,7 @@ struct ContentView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .disabled(model.casting && !model.supportsLiveQuality)
                     Text(model.quality.detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -116,7 +117,7 @@ struct ContentView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("第一次投屏时，请在系统设置的「隐私与安全性 → 屏幕录制」里允许幕连，然后重新打开本应用。")
+            Text("第一次投屏时，请在系统设置的「隐私与安全性 → 屏幕录制」里允许幕连投屏，然后重新打开本应用。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -141,7 +142,13 @@ final class CastModel: ObservableObject {
     @Published var host = ""
     @Published var port = "18765"
     @Published var pin = ""
-    @Published var quality: CastQuality = .auto
+    @Published var quality: CastQuality = .auto {
+        didSet {
+            guard oldValue != quality else { return }
+            qualityChanged()
+        }
+    }
+    @Published var supportsLiveQuality = false
     @Published var audioMode: AudioOutputMode {
         didSet {
             UserDefaults.standard.set(audioMode.rawValue, forKey: "audioMode")
@@ -157,6 +164,10 @@ final class CastModel: ObservableObject {
     private let client = CastClient()
     private let streamer = ScreenStreamer()
     private var token: String?
+    private var boxMaxWidth = 1920
+    private var boxMaxHeight = 1080
+    private var switchingQuality = false
+    private var qualitySwitchPending = false
     private var userStopped = true
     private var reconnectTask: Task<Void, Never>?
     private var sessionGeneration = 0
@@ -215,6 +226,7 @@ final class CastModel: ObservableObject {
             )
             guard generation == sessionGeneration else { return }
             casting = true
+            qualitySwitchPending = false
             status = "正在投屏 \(plan.width)×\(plan.height) · \(plan.bitrate / 1_000_000) Mbps"
         } catch {
             await streamer.stop()
@@ -237,6 +249,9 @@ final class CastModel: ObservableObject {
         }
         let maxWidth = helloJSON["maxWidth"] as? Int ?? 1920
         let maxHeight = helloJSON["maxHeight"] as? Int ?? 1080
+        boxMaxWidth = maxWidth
+        boxMaxHeight = maxHeight
+        supportsLiveQuality = helloJSON["live"] as? Bool ?? false
         let plan = try await ScreenStreamer.plan(quality: quality, maxWidth: maxWidth, maxHeight: maxHeight)
         var request: [String: Any] = [
             "pin": pin,
@@ -275,9 +290,51 @@ final class CastModel: ObservableObject {
         return plan
     }
 
+    private func qualityChanged() {
+        guard casting, !reconnecting, supportsLiveQuality else { return }
+        qualitySwitchPending = true
+        guard !switchingQuality else { return }
+        Task { [weak self] in
+            await self?.runQualitySwitches()
+        }
+    }
+
+    private func runQualitySwitches() async {
+        guard !switchingQuality else { return }
+        switchingQuality = true
+        busy = true
+        defer {
+            switchingQuality = false
+            busy = false
+        }
+        while qualitySwitchPending {
+            qualitySwitchPending = false
+            let target = quality
+            do {
+                let plan = try await ScreenStreamer.plan(
+                    quality: target,
+                    maxWidth: boxMaxWidth,
+                    maxHeight: boxMaxHeight
+                )
+                try await streamer.switchPlan(plan)
+                status = "正在投屏 \(plan.width)×\(plan.height) · \(plan.bitrate / 1_000_000) Mbps"
+                error = nil
+            } catch {
+                await streamer.stop()
+                client.close()
+                casting = false
+                reconnecting = false
+                status = "未连接"
+                self.error = "切换画质失败：\(error.localizedDescription)"
+                return
+            }
+        }
+    }
+
     private func connectionLost() async {
         guard !userStopped, !reconnecting, casting || reconnecting else { return }
         reconnecting = true
+        qualitySwitchPending = false
         let generation = sessionGeneration
         status = "连接已断开，正在重连…"
         await streamer.stop()
@@ -323,7 +380,7 @@ final class CastModel: ObservableObject {
             reconnecting = false
             casting = false
             status = "未连接"
-            error = "无法重新连接到电视，请确认电视上的幕连仍在运行"
+            error = "无法重新连接到电视，请确认电视上的幕连投屏仍在运行"
         }
     }
 

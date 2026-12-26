@@ -126,7 +126,8 @@ class CastServer(
                     .put("pinRequired", true)
                     .put("maxWidth", limit.maxWidth.coerceAtMost(Protocol.MAX_WIDTH))
                     .put("maxHeight", limit.maxHeight.coerceAtMost(Protocol.MAX_HEIGHT))
-                    .put("supports4k", limit.supports4k),
+                    .put("supports4k", limit.supports4k)
+                    .put("live", true),
             )
             val request = JSONObject(readLine(input))
             val version = request.optInt("v", 1)
@@ -146,8 +147,8 @@ class CastServer(
                 sessionToken = UUID.randomUUID().toString()
             }
             tokenExpiresAt = now + TOKEN_GRACE_MS
-            val width = request.optInt("width")
-            val height = request.optInt("height")
+            var width = request.optInt("width")
+            var height = request.optInt("height")
             val fps = request.optInt("fps", 30)
             if (width < 16 || height < 16 || width > Protocol.MAX_WIDTH || height > Protocol.MAX_HEIGHT) {
                 writeJson(out, JSONObject().put("ok", false).put("error", "分辨率超出范围"))
@@ -198,6 +199,23 @@ class CastServer(
                     }
                     Protocol.TYPE_AUDIO -> listener.onAudio(payload)
                     Protocol.TYPE_HEARTBEAT -> Unit
+                    Protocol.TYPE_STREAM_INFO -> {
+                        // Live quality switch: next CONFIG packet will carry the
+                        // SPS/PPS for these dimensions.
+                        if (payload.size >= 8) {
+                            val buffer = java.nio.ByteBuffer.wrap(payload)
+                            val newWidth = buffer.int
+                            val newHeight = buffer.int
+                            if (newWidth in 16..Protocol.MAX_WIDTH &&
+                                newHeight in 16..Protocol.MAX_HEIGHT &&
+                                newWidth <= limit.maxWidth &&
+                                newHeight <= limit.maxHeight
+                            ) {
+                                width = newWidth
+                                height = newHeight
+                            }
+                        }
+                    }
                 }
             }
             listener.onStopped("投屏已结束")
