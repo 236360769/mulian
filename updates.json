@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "notes": "软件启动后会检查新版本，并提醒下载更新。",
-  "mac": "https://github.com/236360769/mulian/releases/download/v1.1.0/mulian-mac.dmg",
-  "android": "https://github.com/236360769/mulian/releases/download/v1.1.0/mulian-tv.apk"
+  "version": "1.5.1",
+  "notes": "声音与画面同步：统一采集时间轴，盒子按视频呈现时刻安排音频播放，音频改为 10ms 分块避免断续；投屏中可切换画质，支持声音输出选择。",
+  "mac": "https://github.com/236360769/mulian/releases/download/v1.5.1/mulian-mac.dmg",
+  "android": "https://github.com/236360769/mulian/releases/download/v1.5.1/mulian-tv.apk"
 }
