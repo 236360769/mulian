@@ -49,8 +49,8 @@ final class CastClient {
     // sustained backlog beyond this (~250 ms at 30 fps) triggers a keyframe
     // jump and a temporary bitrate reduction.
     private let maxQueuedVideoFrames = 8
-    // Audio is tiny; keep roughly 250 ms at most.
-    private let maxQueuedAudioBytes = 48_000
+    // Audio is tiny; keep roughly 80 ms at most so sound stays close to live.
+    private let maxQueuedAudioBytes = 16_000
 
     // MARK: - Connection lifecycle
 
@@ -261,7 +261,10 @@ final class CastClient {
                 cond.unlock()
                 return
             }
-            let packet = pending.removeFirst()
+            // Send audio ahead of queued video frames so sound never waits
+            // behind a large keyframe.
+            let index = pending.firstIndex(where: { $0.kind == .audio }) ?? 0
+            let packet = pending.remove(at: index)
             switch packet.kind {
             case .key, .delta:
                 pendingVideoFrames = max(0, pendingVideoFrames - 1)

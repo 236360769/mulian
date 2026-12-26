@@ -8,7 +8,7 @@ final class H264Encoder {
         let config: Data?
         let annexB: Data
         let keyframe: Bool
-        let ptsMs: UInt32
+        let pts: CMTime
     }
 
     private var session: VTCompressionSession?
@@ -237,7 +237,6 @@ final class H264Encoder {
             config = sets
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-        let ptsMs = UInt32(max(0, CMTimeGetSeconds(pts) * 1000.0))
-        onOutput?(Output(config: config, annexB: annexB, keyframe: keyframe, ptsMs: ptsMs))
+        onOutput?(Output(config: config, annexB: annexB, keyframe: keyframe, pts: pts))
     }
 }

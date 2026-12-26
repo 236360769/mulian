@@ -28,20 +28,22 @@ class VideoDecoder(private val surface: Surface) {
         codec = decoder
     }
 
-    fun decode(annexB: ByteArray, ptsUs: Long) {
-        val decoder = codec ?: return
+    /** Returns true when the frame was queued for decoding. */
+    fun decode(annexB: ByteArray, ptsUs: Long): Boolean {
+        val decoder = codec ?: return false
         var index = decoder.dequeueInputBuffer(20_000)
         if (index < 0) {
             drain()
             index = decoder.dequeueInputBuffer(20_000)
         }
-        if (index < 0) return
-        val buffer = decoder.getInputBuffer(index) ?: return
+        if (index < 0) return false
+        val buffer = decoder.getInputBuffer(index) ?: return false
         buffer.clear()
-        if (annexB.size > buffer.remaining()) return
+        if (annexB.size > buffer.remaining()) return false
         buffer.put(annexB)
         decoder.queueInputBuffer(index, 0, annexB.size, ptsUs, 0)
         drain()
+        return true
     }
 
     private fun drain() {

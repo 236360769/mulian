@@ -7,6 +7,8 @@ object Protocol {
 
     /** Clients that send this version support keyframe requests (TYPE_REQUEST_KEY). */
     const val VERSION_LOW_LATENCY = 2
+    /** Clients that send this version use one capture clock for audio and video PTS. */
+    const val VERSION_AV_SYNC = 4
 
     const val TYPE_CONFIG: Int = 1
     const val TYPE_KEY: Int = 2

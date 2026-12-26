@@ -36,7 +36,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
     private var server: CastServer? = null
     private var beacon: DiscoveryBeacon? = null
     private var pipeline: VideoPipeline? = null
-    private val audio = AudioPlayer()
+    private val syncClock = AvSyncClock()
+    private val audio = AudioPlayer(syncClock)
     private var casting = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,6 +72,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         pipeline = VideoPipeline(
             requestKeyframe = { server?.requestKeyframe() },
             onVideoSize = { width, height -> main.post { video.setVideoSize(width, height) } },
+            syncClock = syncClock,
         ).also { it.start() }
         server = CastServer({ pin }, limit, this).also { it.start() }
         beacon = DiscoveryBeacon({ NetInfo.ipv4(this) }, "极光盒子").also { it.start() }
@@ -161,8 +163,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         }
     }
 
-    override fun onCasting(width: Int, height: Int, fps: Int, lowLatency: Boolean) {
+    override fun onCasting(width: Int, height: Int, fps: Int, lowLatency: Boolean, avSync: Boolean) {
         pipeline?.setLowLatency(lowLatency)
+        syncClock.reset()
+        syncClock.enabled = avSync
         main.post {
             main.removeCallbacks(pinRotator)
             casting = true
@@ -186,8 +190,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, CastServer.Lis
         audio.start(sampleRate, channels)
     }
 
-    override fun onAudio(pcm: ByteArray) {
-        audio.write(pcm)
+    override fun onAudio(pcm: ByteArray, ptsUs: Long) {
+        audio.write(pcm, ptsUs)
     }
 
     override fun onStopped(reason: String) {

@@ -24,6 +24,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     private let systemAudio = SystemAudioController()
     private let audioModeLock = NSLock()
     private var audioMode: AudioOutputMode = .both
+    private let ptsLock = NSLock()
+    private var originSeconds: Double?
 
     static func plan(quality: CastQuality, maxWidth: Int, maxHeight: Int) async throws -> Plan {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -88,6 +90,7 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
     func start(plan: Plan, client: CastClient) async throws {
         self.client = client
         startedAt = Date()
+        resetOrigin()
         try await beginStream(plan: plan)
     }
 
@@ -136,11 +139,12 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         client.onCongestion = { [weak encoder] in encoder?.noteCongestion() }
         try encoder.start { [weak self] output in
             guard let self, let client = self.client else { return }
+            let ptsMs = self.relativeMs(for: output.pts)
             if let config = output.config {
-                client.sendPacket(type: CastProtocol.typeConfig, ptsMs: output.ptsMs, payload: config)
+                client.sendPacket(type: CastProtocol.typeConfig, ptsMs: ptsMs, payload: config)
             }
             let type = output.keyframe ? CastProtocol.typeKey : CastProtocol.typeDelta
-            client.sendPacket(type: type, ptsMs: output.ptsMs, payload: output.annexB)
+            client.sendPacket(type: type, ptsMs: ptsMs, payload: output.annexB)
         }
         self.encoder = encoder
 
@@ -176,6 +180,25 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         client = nil
     }
 
+    private func resetOrigin() {
+        ptsLock.lock()
+        originSeconds = nil
+        ptsLock.unlock()
+    }
+
+    /// Milliseconds on a clock shared by screen and audio samples. Both come
+    /// from ScreenCaptureKit with host-time timestamps, so subtracting the same
+    /// origin gives the box a common timeline for A/V sync.
+    private func relativeMs(for pts: CMTime) -> UInt32 {
+        let seconds = CMTimeGetSeconds(pts)
+        guard seconds.isFinite else { return 0 }
+        ptsLock.lock()
+        if originSeconds == nil { originSeconds = seconds }
+        let origin = originSeconds ?? seconds
+        ptsLock.unlock()
+        return UInt32(max(0, (seconds - origin) * 1000.0))
+    }
+
     private func currentAudioMode() -> AudioOutputMode {
         audioModeLock.lock()
         let mode = audioMode
@@ -199,8 +222,15 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .audio:
             guard currentAudioMode() != .macOnly else { return }
             if let pcm = Self.pcm16(from: sampleBuffer) {
-                let elapsed = UInt32(Date().timeIntervalSince(startedAt) * 1000)
-                client?.sendPacket(type: CastProtocol.typeAudio, ptsMs: elapsed, payload: pcm)
+                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                let seconds = CMTimeGetSeconds(pts)
+                let ptsMs: UInt32
+                if seconds.isFinite {
+                    ptsMs = relativeMs(for: pts)
+                } else {
+                    ptsMs = UInt32(max(0, Date().timeIntervalSince(startedAt) * 1000.0))
+                }
+                client?.sendPacket(type: CastProtocol.typeAudio, ptsMs: ptsMs, payload: pcm)
             }
         default:
             break

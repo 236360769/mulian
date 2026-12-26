@@ -8,7 +8,8 @@ enum CastProtocol {
     static let maxHeight = 2160
     /// v2: box -> Mac keyframe requests and reconnect tokens.
     /// v3: live quality switches (TYPE_STREAM_INFO before a new config).
-    static let version = 3
+    /// v4: audio and video share one capture clock so the box can sync A/V.
+    static let version = 4
 
     static let typeConfig: UInt8 = 1
     static let typeKey: UInt8 = 2

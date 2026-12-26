@@ -17,6 +17,7 @@ import kotlin.concurrent.withLock
 class VideoPipeline(
     private val requestKeyframe: () -> Unit,
     private val onVideoSize: (Int, Int) -> Unit,
+    private val syncClock: AvSyncClock,
 ) {
     private class Config(val width: Int, val height: Int, val sps: ByteArray, val pps: ByteArray)
     private class Frame(val data: ByteArray, val ptsUs: Long, val keyframe: Boolean)
@@ -110,6 +111,7 @@ class VideoPipeline(
             queue.clear()
             awaitingKeyframe = false
             releaseRequested = true
+            syncClock.reset()
             notEmpty.signalAll()
         }
     }
@@ -198,7 +200,9 @@ class VideoPipeline(
                     it.configure(active.width, active.height, active.sps, active.pps)
                 }
             }
-            decoder?.decode(f.data, f.ptsUs)
+            if (decoder?.decode(f.data, f.ptsUs) == true) {
+                syncClock.onVideoRendered(f.ptsUs)
+            }
         }
     }
 

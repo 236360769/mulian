@@ -20,11 +20,11 @@ class CastServer(
 ) {
     interface Listener {
         fun onWaiting()
-        fun onCasting(width: Int, height: Int, fps: Int, lowLatency: Boolean)
+        fun onCasting(width: Int, height: Int, fps: Int, lowLatency: Boolean, avSync: Boolean)
         fun onVideoConfig(width: Int, height: Int, sps: ByteArray, pps: ByteArray)
         fun onVideoFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean)
         fun onAudioStart(sampleRate: Int, channels: Int)
-        fun onAudio(pcm: ByteArray)
+        fun onAudio(pcm: ByteArray, ptsUs: Long)
         fun onStopped(reason: String)
         fun onError(message: String)
     }
@@ -169,7 +169,7 @@ class CastServer(
             val reply = JSONObject().put("ok", true)
             if (lowLatency) reply.put("token", sessionToken)
             writeJson(out, reply)
-            listener.onCasting(width, height, fps, lowLatency)
+            listener.onCasting(width, height, fps, lowLatency, version >= Protocol.VERSION_AV_SYNC)
             if (audio) listener.onAudioStart(sampleRate, channels)
 
             var configured = false
@@ -197,7 +197,7 @@ class CastServer(
                             listener.onVideoFrame(payload, ptsMs.toLong() * 1000L, type == Protocol.TYPE_KEY)
                         }
                     }
-                    Protocol.TYPE_AUDIO -> listener.onAudio(payload)
+                    Protocol.TYPE_AUDIO -> listener.onAudio(payload, ptsMs.toLong() * 1000L)
                     Protocol.TYPE_HEARTBEAT -> Unit
                     Protocol.TYPE_STREAM_INFO -> {
                         // Live quality switch: next CONFIG packet will carry the
