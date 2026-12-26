@@ -11,9 +11,10 @@ swift build -c release
 
 APP="dist/幕连.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp ".build/release/MulianSender" "$APP/Contents/MacOS/幕连"
 cp Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 chmod +x "$APP/Contents/MacOS/幕连"
 codesign --force --deep --sign - "$APP"
 
