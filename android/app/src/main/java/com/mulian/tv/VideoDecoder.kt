@@ -6,7 +6,10 @@ import android.os.Build
 import android.view.Surface
 import java.nio.ByteBuffer
 
-class VideoDecoder(private val surface: Surface) {
+class VideoDecoder(
+    private val surface: Surface,
+    private val onFrameReleased: (Long) -> Unit = {},
+) {
     private var codec: MediaCodec? = null
     private val info = MediaCodec.BufferInfo()
 
@@ -51,7 +54,10 @@ class VideoDecoder(private val surface: Surface) {
         while (true) {
             val out = decoder.dequeueOutputBuffer(info, 0)
             when {
-                out >= 0 -> decoder.releaseOutputBuffer(out, true)
+                out >= 0 -> {
+                    onFrameReleased(info.presentationTimeUs)
+                    decoder.releaseOutputBuffer(out, true)
+                }
                 out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
                 else -> return
             }

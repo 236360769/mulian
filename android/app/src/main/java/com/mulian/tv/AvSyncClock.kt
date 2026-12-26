@@ -24,10 +24,10 @@ class AvSyncClock {
         if (!enabled || ptsUs < 0) return
         val boxTimeUs = SystemClock.elapsedRealtimeNanos() / 1000L
         val sample = boxTimeUs - ptsUs
+        if (sample < 0 || sample > 2_000_000L) return
         val current = offsetUs
-        // Light smoothing hides frame-to-frame decode jitter without lagging
-        // behind real changes in the pipeline delay.
-        offsetUs = if (current == Long.MIN_VALUE) sample else current + (sample - current) * 15 / 100
+        // Smooth decode jitter but adapt quickly to pipeline changes.
+        offsetUs = if (current == Long.MIN_VALUE) sample else current + (sample - current) * 30 / 100
     }
 
     /** Box time (us) at which the given media timestamp should be presented. */

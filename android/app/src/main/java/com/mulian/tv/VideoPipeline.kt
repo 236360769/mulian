@@ -187,7 +187,7 @@ class VideoPipeline(
                 onVideoSize(cfg.width, cfg.height)
                 val target = surface ?: continue
                 decoder?.release()
-                decoder = VideoDecoder(target).also {
+                decoder = VideoDecoder(target) { syncClock.onVideoRendered(it) }.also {
                     it.configure(cfg.width, cfg.height, cfg.sps, cfg.pps)
                 }
                 continue
@@ -196,13 +196,11 @@ class VideoPipeline(
             if (decoder == null) {
                 val active = currentConfig ?: continue
                 val target = surface ?: continue
-                decoder = VideoDecoder(target).also {
+                decoder = VideoDecoder(target) { syncClock.onVideoRendered(it) }.also {
                     it.configure(active.width, active.height, active.sps, active.pps)
                 }
             }
-            if (decoder?.decode(f.data, f.ptsUs) == true) {
-                syncClock.onVideoRendered(f.ptsUs)
-            }
+            decoder?.decode(f.data, f.ptsUs)
         }
     }
 

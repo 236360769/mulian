@@ -11,9 +11,10 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 /**
- * Plays PCM on a dedicated thread with a small bounded queue and schedules
- * each chunk against the video presentation clock so sound and picture stay
- * in sync. When the queue is full the oldest chunk is dropped.
+ * Plays PCM on a dedicated thread. Incoming audio is split into ~10 ms chunks
+ * so each blocking AudioTrack.write is short and each chunk can be scheduled
+ * against the video presentation clock without drifting or growing choppy.
+ * When the queue is full the oldest chunk is dropped.
  */
 class AudioPlayer(private val syncClock: AvSyncClock) {
     private class Chunk(val ptsUs: Long, val pcm: ByteArray)
@@ -23,12 +24,14 @@ class AudioPlayer(private val syncClock: AvSyncClock) {
     private val queue = ArrayDeque<Chunk>()
     private var running = false
     private var generation = 0
+    private var chunkBytes = 960 // 10 ms at 48 kHz stereo
 
     @Volatile
     private var activeTrack: AudioTrack? = null
 
     fun start(sampleRate: Int, channels: Int) {
         stop()
+        chunkBytes = maxOf(2, sampleRate * channels * 2 / 100)
         lock.withLock {
             queue.clear()
             running = true
@@ -41,8 +44,16 @@ class AudioPlayer(private val syncClock: AvSyncClock) {
     fun write(pcm: ByteArray, ptsUs: Long) {
         lock.withLock {
             if (!running) return
-            while (queue.size >= MAX_QUEUED_CHUNKS) queue.removeFirst()
-            queue.addLast(Chunk(ptsUs, pcm))
+            var offset = 0
+            var index = 0
+            while (offset < pcm.size) {
+                val size = minOf(chunkBytes, pcm.size - offset)
+                val piece = pcm.copyOfRange(offset, offset + size)
+                while (queue.size >= MAX_QUEUED_CHUNKS) queue.removeFirst()
+                queue.addLast(Chunk(ptsUs + index * CHUNK_US, piece))
+                offset += size
+                index++
+            }
             notEmpty.signalAll()
         }
     }
@@ -94,14 +105,13 @@ class AudioPlayer(private val syncClock: AvSyncClock) {
                         if (targetUs != Long.MIN_VALUE) {
                             val nowUs = SystemClock.elapsedRealtimeNanos() / 1000L
                             if (nowUs > targetUs + MAX_LATE_US) {
-                                // Too late to stay in sync: drop and catch up.
                                 queue.removeFirst()
                                 continue
                             }
                             val bufferedUs = bufferedUs(track, framesWritten, sampleRate)
                             val waitUs = targetUs - LEAD_US - bufferedUs - nowUs
                             if (waitUs > 0) {
-                                notEmpty.awaitNanos(minOf(waitUs, 10_000L) * 1000L)
+                                notEmpty.awaitNanos(minOf(waitUs, 8_000L) * 1000L)
                                 continue
                             }
                         }
@@ -132,7 +142,9 @@ class AudioPlayer(private val syncClock: AvSyncClock) {
         val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
         val pending = framesWritten - head
         if (pending <= 0) return 0
-        return pending * 1_000_000L / sampleRate
+        // Some TV HALs report a lagging head position; cap the estimate so we
+        // never stall the writer waiting for audio that is already playing.
+        return minOf(pending * 1_000_000L / sampleRate, 80_000L)
     }
 
     private fun createTrack(sampleRate: Int, channels: Int): AudioTrack {
@@ -146,8 +158,6 @@ class AudioPlayer(private val syncClock: AvSyncClock) {
             channelMask,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        // 20 ms floor; keep the buffer as small as the device allows so sound
-        // does not sit in a large hardware queue.
         val twentyMs = sampleRate * channels * 2 / 50
         val bufferBytes = maxOf(minBuffer, twentyMs)
         val builder = AudioTrack.Builder()
@@ -175,12 +185,10 @@ class AudioPlayer(private val syncClock: AvSyncClock) {
     }
 
     companion object {
-        // Holds chunks waiting for their presentation time; ~340 ms of audio.
-        private const val MAX_QUEUED_CHUNKS = 16
-        // Small guard so write/scheduling jitter does not make audio start late.
-        // Chunks already buffered in AudioTrack keep playout continuous.
-        private const val LEAD_US = 8_000L
-        // If a chunk is later than this, drop it instead of playing out of sync.
-        private const val MAX_LATE_US = 100_000L
+        private const val CHUNK_US = 10_000L
+        // ~240 ms of 10 ms chunks, enough for network jitter without old audio.
+        private const val MAX_QUEUED_CHUNKS = 24
+        private const val LEAD_US = 12_000L
+        private const val MAX_LATE_US = 80_000L
     }
 }
